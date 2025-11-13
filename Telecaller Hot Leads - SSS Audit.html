@@ -1,0 +1,365 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Telecaller Lookup → Jotform Prefill</title>
+
+<style>
+body {
+  font-family: Arial, sans-serif;
+  padding: 20px;
+  max-width: 100%;
+  margin: auto;
+}
+
+h3 { margin-bottom: 10px; }
+label { display: block; margin-top: 12px; }
+select, button { padding: 8px; font-size: 14px; margin-right: 10px; }
+
+/* Wrapper so transposed table can scroll horizontally if many leads */
+.table-wrapper {
+  margin-top: 12px;
+  overflow-x: auto;
+  border: 1px solid #ccc;
+}
+
+/* ----------------------------------
+   FIXED TABLE – CLEAN WRAPPING
+---------------------------------- */
+table {
+  border-collapse: collapse;
+  width: max-content;  /* so it can overflow and scroll */
+  table-layout: auto;
+}
+
+th, td {
+  border: 1px solid #ddd;
+  padding: 10px;
+  text-align: center;
+  vertical-align: middle;
+
+  /* Prevent breaking words midway */
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+
+  /* Ensure cells are wide enough */
+  min-width: 110px;
+}
+
+/* Header (left-side field names & "Action") */
+th { 
+  background-color: #f4f4f4;
+  font-weight: bold;
+}
+
+/* Buttons */
+.btn-open {
+  padding: 6px 10px;
+  background: #007bff;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.btn-open:hover { background: #0056b3; }
+.btn-disabled { background: #006400 !important; cursor: not-allowed !important; }
+
+/* Column highlights – we apply these classes per-cell now */
+.row-active  { background: #e7f1ff !important; }
+.row-audited { background: #d9f6df !important; }
+</style>
+
+</head>
+<body>
+
+<h3>Select Date & Telecaller</h3>
+
+<label>Submission Date:
+  <select id="dateSelect"><option>Loading…</option></select>
+</label>
+
+<label>Telecaller Name:
+  <select id="teleSelect"><option>Loading…</option></select>
+</label>
+
+<div style="margin-top:12px;">
+  <button id="fetchBtn">Fetch Records</button>
+</div>
+
+<div class="table-wrapper">
+  <table id="resultsTable" style="display:none;">
+    <thead>
+      <!-- headerRow not really used in transposed layout, but kept for compatibility -->
+      <tr id="headerRow"></tr>
+    </thead>
+    <tbody id="bodyRows"></tbody>
+  </table>
+</div>
+
+<script>
+/* ------------------------------
+   CONFIG
+-------------------------------*/
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwjfT1H1PH0H0kjA4TORG1bwJbfmIcnfSB6WOB7JCioGa9c4xP5XPbCb7xAk5md06hK/exec";
+const JOTFORM_BASE_URL = "https://form.jotform.com/253152829803055";
+
+const FIELD_MAP = {
+  "Submission Date":"submissionDate",
+  "TELECALLER NAME":"telecallerName",
+  "REGION":"region",
+  "SOURCE":"source",
+  "INFLUENCER NAME":"influencerName",
+  "INFLUENCER NUMBER":"influencerNumber",
+  "LOCATION":"location",
+  "REQUIRED QTY":"requiredQty",
+  "REQUIRE DATE":"requiredDate",
+  "NFD":"nfd",
+  "TC REMARKS":"tcRemarks",
+  "CLUSTERHEAD NAME":"clusterHead",
+  "MDE NAME":"mdeName"
+};
+
+const DATE_HEADERS = new Set(["REQUIRE DATE", "NFD", "Submission Date"]);
+function isDateHeader(h) { return /date/i.test(h) || DATE_HEADERS.has(String(h).trim()); }
+
+/* CLEAN VALUE */
+function cleanValue(val){
+  if(val==null) return "";
+  if(typeof val!=="string") val=String(val);
+  try{ val=decodeURIComponent(val); } catch(e){}
+  return val.replace(/\+/g," ").replace(/\t+/g," ").replace(/\s{2,}/g," ").trim();
+}
+
+/* FORMAT DATE */
+function formatDate(val){
+  if(!val) return "";
+  try{
+    if(val instanceof Date) return val.toLocaleDateString("en-GB");
+    if(typeof val==="string" && val.includes("T")){
+      let d=new Date(val);
+      if(!isNaN(d)) return d.toLocaleDateString("en-GB");
+    }
+    if(typeof val==="string" && /^\d{4}-\d{2}-\d{2}$/.test(val)){
+      let [y,m,d]=val.split("-");
+      return new Date(y,m-1,d).toLocaleDateString("en-GB");
+    }
+  } catch(e){}
+  return val;
+}
+
+/* LOAD DROPDOWNS */
+async function loadDropdowns(){
+  const r = await fetch(APPS_SCRIPT_URL);
+  const json = await r.json();
+  const dateSel = document.getElementById("dateSelect");
+  const teleSel = document.getElementById("teleSelect");
+
+  dateSel.innerHTML='<option value="">-- choose date --</option>';
+  teleSel.innerHTML='<option value="">-- choose telecaller --</option>';
+
+  json.dates.forEach(d=>{
+    let opt=document.createElement("option");
+    opt.value=d; opt.textContent=d;
+    dateSel.appendChild(opt);
+  });
+
+  json.telecallers.forEach(t=>{
+    let opt=document.createElement("option");
+    opt.value=cleanValue(t);
+    opt.textContent=cleanValue(t);
+    teleSel.appendChild(opt);
+  });
+}
+
+/* FETCH RECORDS */
+async function fetchRecords(date,tele){
+  const r = await fetch(`${APPS_SCRIPT_URL}?date=${encodeURIComponent(date)}&telecaller=${encodeURIComponent(tele)}`);
+  return await r.json();
+}
+
+/* PREFILL LINK BUILDER */
+function buildPrefillUrl(record){
+  const parts = [];
+  for (const [sheetHeader, jfField] of Object.entries(FIELD_MAP)) {
+    if (!jfField) continue;
+    let val = cleanValue(record[sheetHeader]);
+    if (isDateHeader(sheetHeader)) val = formatDate(val);
+    parts.push(`${encodeURIComponent(jfField)}=${encodeURIComponent(val)}`);
+  }
+  return `${JOTFORM_BASE_URL}?${parts.join("&")}`;
+}
+
+/* -----------------------------------------
+   BUILD TRANSPOSED TABLE (T1)
+   - Columns = records
+   - Rows = fields (A–M)
+   - Top row = Buttons
+------------------------------------------*/
+async function loadAndBuildTable() {
+  const date=document.getElementById("dateSelect").value;
+  const tele=document.getElementById("teleSelect").value;
+
+  if(!date || !tele){
+    alert("Select both date and telecaller");
+    return;
+  }
+
+  const table=document.getElementById("resultsTable");
+  const bodyRows=document.getElementById("bodyRows");
+  const headerRow=document.getElementById("headerRow");
+
+  table.style.display="none";
+  headerRow.innerHTML="";
+  bodyRows.innerHTML='<tr><td>Fetching...</td></tr>';
+
+  const recs = await fetchRecords(date, tele);
+  if(!recs || recs.error || recs.length===0){
+    bodyRows.innerHTML='<tr><td>No records found.</td></tr>';
+    return;
+  }
+
+  // Keep A–M fields, like before
+  const allKeys = Object.keys(recs[0]);
+  const fieldHeaders = allKeys.slice(0, 13); // A–M
+
+  // Clear body for proper rebuild
+  bodyRows.innerHTML = "";
+
+  /* 1️⃣ FIRST ROW: ACTION BUTTONS */
+  const buttonRow = document.createElement("tr");
+  const labelTh = document.createElement("th");
+  labelTh.textContent = "Action";
+  buttonRow.appendChild(labelTh);
+
+  recs.forEach((rec, idx) => {
+    const td = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.textContent = "Open Jotform";
+    btn.className = "btn-open";
+
+    const statusVal = cleanValue(rec["Status"] || "");
+
+    if (statusVal.toLowerCase() === "lead audited") {
+      btn.disabled = true;
+      btn.classList.add("btn-disabled");
+      btn.title = "This Lead has already been Audited";
+      td.classList.add("row-audited");
+    } else {
+      btn.onclick = () => window.open(buildPrefillUrl(rec), "_blank");
+      td.classList.add("row-active");
+    }
+
+    td.appendChild(btn);
+    buttonRow.appendChild(td);
+  });
+
+  bodyRows.appendChild(buttonRow);
+
+  /* 2️⃣ DATA ROWS: ONE FIELD PER ROW */
+  fieldHeaders.forEach(fieldName => {
+    const row = document.createElement("tr");
+
+    // First cell: field label
+    const th = document.createElement("th");
+    th.textContent = fieldName;
+    row.appendChild(th);
+
+    // Then one cell per record
+    recs.forEach(rec => {
+      let val = cleanValue(rec[fieldName]);
+      if (isDateHeader(fieldName)) val = formatDate(val);
+
+      const td = document.createElement("td");
+      td.textContent = val || "";
+
+      // Apply same column highlight logic here
+      const statusVal = cleanValue(rec["Status"] || "");
+      if (statusVal.toLowerCase() === "lead audited") {
+        td.classList.add("row-audited");
+      } else {
+        td.classList.add("row-active");
+      }
+
+      row.appendChild(td);
+    });
+
+    bodyRows.appendChild(row);
+  });
+
+  table.style.display="";
+}
+
+/* AUTO REFRESH — UPDATE STATUS + BUTTON STATES IN TRANSPOSED TABLE */
+async function refreshTable() {
+  const date=document.getElementById("dateSelect").value;
+  const tele=document.getElementById("teleSelect").value;
+
+  if (!date || !tele) return;
+
+  const recs = await fetchRecords(date, tele);
+  if(!recs || recs.error) return;
+
+  const tbody = document.getElementById("bodyRows");
+  const rows = tbody.querySelectorAll("tr");
+  if (rows.length === 0) return;
+
+  // First row = buttons
+  const buttonRow = rows[0];
+  const buttonCells = buttonRow.querySelectorAll("td");
+
+  recs.forEach((rec, idx) => {
+    const statusVal = cleanValue(rec["Status"] || "");
+    const cell = buttonCells[idx];
+    if (!cell) return;
+
+    const btn = cell.querySelector("button");
+    if (!btn) return;
+
+    // Clear old highlight classes (button cell)
+    cell.classList.remove("row-active", "row-audited");
+
+    if (statusVal.toLowerCase() === "lead audited") {
+      btn.disabled = true;
+      btn.classList.add("btn-disabled");
+      btn.title = "This Lead has already been Audited";
+      cell.classList.add("row-audited");
+    } else {
+      btn.disabled = false;
+      btn.classList.remove("btn-disabled");
+      btn.title = "";
+      btn.onclick = () => window.open(buildPrefillUrl(rec), "_blank");
+      cell.classList.add("row-active");
+    }
+  });
+
+  // Now update the FIELD rows' column colors too
+  // rows[1..] correspond to fields
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const cells = row.querySelectorAll("td");
+    recs.forEach((rec, idx) => {
+      const statusVal = cleanValue(rec["Status"] || "");
+      const cell = cells[idx];
+      if (!cell) return;
+      cell.classList.remove("row-active", "row-audited");
+
+      if (statusVal.toLowerCase() === "lead audited") {
+        cell.classList.add("row-audited");
+      } else {
+        cell.classList.add("row-active");
+      }
+    });
+  }
+}
+
+/* EVENTS */
+document.getElementById("fetchBtn").addEventListener("click", loadAndBuildTable);
+loadDropdowns();
+
+/* AUTO REFRESH EVERY 5 SECONDS */
+setInterval(refreshTable, 5000);
+</script>
+
+</body>
+</html>
